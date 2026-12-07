@@ -161,7 +161,8 @@
   <div class="card attempt">
     <div class="att-head"><h2 class="att-title">1st attempt</h2><button type="button" class="ghost small scanbtn">📷 Scan display</button></div>
     <div class="att-grid">
-      <label class="att-tq">TQ indicated (%)<input class="tq" type="number" inputmode="decimal" placeholder="e.g. 78"></label>
+      <label>TQ indicated (%)<input class="tq" type="number" inputmode="decimal" placeholder="e.g. 78"></label>
+      <label>TQ corrected (%)<input class="tqc" type="number" inputmode="decimal" placeholder="auto, Fig 4-5"></label>
       <label>ITT ENG #1 (°C)<input class="itt1" type="number" inputmode="decimal" placeholder="e.g. 760"></label>
       <label>ITT ENG #2 (°C)<input class="itt2" type="number" inputmode="decimal" placeholder="e.g. 755"></label>
     </div>
@@ -273,52 +274,62 @@ function makeAttempt(i) {
   const node = document.getElementById('tpl-attempt').content.firstElementChild.cloneNode(true);
   node.querySelector('.att-title').textContent = ATT_NAMES[i];
   if (i>0) node.hidden = true;
+  // Typing in TQ corrected makes it your own figure; clearing it hands it back to Fig 4-5.
+  const tc = node.querySelector('.tqc');
+  tc.addEventListener('input', () => { tc.dataset.man = String(tc.value).trim() ? '1' : ''; });
   node.querySelectorAll('input').forEach(inp => inp.addEventListener('input', recalc));
   $('attempts').appendChild(node);
   attempts.push({ node, res: null });
 }
 function box(k, v, cls) { return `<div class="box"><div class="k">${k}</div><div class="v ${cls||''}">${v}</div></div>`; }
 
-function compute(palt, oat, I, itt1, itt2) {
-  const c = correctedTQ(I, palt); if (c.err) return { err: c.err };
+function compute(palt, oat, I, itt1, itt2, cOverride) {
+  if (cOverride === undefined) cOverride = null;
+  let cAuto = null;
+  if (I !== null) { const c0 = correctedTQ(I, palt); if (c0.err) { if (cOverride === null) return { err: c0.err }; } else cAuto = c0.v; }
+  const c = { v: cOverride !== null ? cOverride : cAuto };
+  if (c.v === null) return { err: 'Enter the indicated TQ, or your corrected TQ.' };
   const charts = chartsFor(palt); if (!charts.length) return { err: MODE === 'hover' ? `No hover Part 2 chart for ${palt} ft. Figs 4-6 to 4-9 cover −1000 to 10000 ft.` : `No Part 2 chart for ${palt} ft. Figs 4-10 to 4-13 cover −1000 to 10000 ft.` };
   let best = null;
   for (const ch of charts) { const mi = maxITT(ch, c.v, oat); if (mi.err) return { err: mi.err }; if (!best || mi.v < best.v) best = { ...mi, chart: ch }; }
   const mitt = best.v;
   const m1 = itt1===null ? null : mitt - itt1, m2 = itt2===null ? null : mitt - itt2;
-  return { corr: c.v, mitt, chart: best.chart, m1, m2 };
+  return { corr: c.v, cAuto, manual: cOverride !== null, mitt, chart: best.chart, m1, m2 };
 }
 function recalc() {
   const palt = num($('palt')), oat = num($('oat'));
   let needMore = false;
   attempts.forEach((a, i) => {
     const out = a.node.querySelector('.out');
-    if (i>0 && (MODE === 'hover' || (!needMore && !(a.node.querySelector('.tq').value)))) { a.node.hidden = true; a.res = null; out.innerHTML=''; return; }
+    if (i>0 && (MODE === 'hover' || (!needMore && !(a.node.querySelector('.tq').value || a.node.querySelector('.tqc').value)))) { a.node.hidden = true; a.res = null; out.innerHTML=''; return; }
     if (i>0) a.node.hidden = false;
     const I = num(a.node.querySelector('.tq')), t1 = num(a.node.querySelector('.itt1')), t2 = num(a.node.querySelector('.itt2'));
+    const tcEl = a.node.querySelector('.tqc'), man = tcEl.dataset.man === '1', C = man ? num(tcEl) : null;
     a.res = null;
-    if (palt===null || oat===null || I===null) { out.innerHTML = ''; return; }
-    const r = compute(palt, oat, I, t1, t2);
-    if (r.err) { out.innerHTML = `<div class="msg">${r.err}</div>`; return; }
+    if (palt===null || oat===null || (I===null && C===null)) { if (!man) tcEl.value = ''; out.innerHTML = ''; return; }
+    const r = compute(palt, oat, I, t1, t2, C);
+    if (r.err) { if (!man) tcEl.value = ''; out.innerHTML = `<div class="msg">${r.err}</div>`; return; }
+    if (!man) tcEl.value = r1(r.corr);
     a.res = { I, t1, t2, ...r };
     const fmtM = (m) => m===null ? '—' : (m>0?'+':'') + Math.round(m) + ' °C';
     const cls = (m) => m===null ? '' : (m>0 ? 'pass' : 'fail');
-    let html = `<div class="res">${box('Corrected TQ (Pt 1)', r1(r.corr)+' %')}${box('MAX ITT (Pt 2)', Math.round(r.mitt)+' °C')}${box('PAC margin ENG #1', fmtM(r.m1), cls(r.m1))}${box('PAC margin ENG #2', fmtM(r.m2), cls(r.m2))}</div>`;
+    let html = `<div class="res">${box(r.manual ? 'Corrected TQ (your figure)' : 'Corrected TQ (Pt 1, Fig 4-5)', r1(r.corr)+' %')}${box('MAX ITT (Pt 2)', Math.round(r.mitt)+' °C')}${box('PAC margin ENG #1', fmtM(r.m1), cls(r.m1))}${box('PAC margin ENG #2', fmtM(r.m2), cls(r.m2))}</div>`;
     if (r.m1!==null && r.m2!==null) {
       const ok = r.m1>0 && r.m2>0;
       html += `<div class="verdict ${ok?'ok':'no'}">${ok ? 'Both margins above 0: engine condition acceptable.' : (MODE === 'hover' ? 'A margin is 0 or below: engine condition not shown acceptable by this hover check.' : 'A margin is 0 or below: carry out up to two more level-flight checks on the affected engine during this flight.')}</div>`;
       if (!ok && MODE !== 'hover') needMore = true;
     }
+    if (r.manual && r.cAuto !== null && Math.abs(r.cAuto - r.corr) >= 1) html += `<div class="msg">Using your corrected TQ of ${r1(r.corr)} %. From the indicated TQ, Fig 4-5 gives ${r1(r.cAuto)} %: check which is right.</div>`;
     html += `<div class="chartref">Chart used: Pt 1 Fig 4-5 → Pt 2 <b>${CHART_NAME[r.chart]}</b></div>`;
     html += `<details><summary>Show the chart plots</summary><div class="p1"></div><div class="p2"></div></details>`;
     out.innerHTML = html;
-    out.querySelector('.p1').appendChild(plotP1(I, palt, r.corr));
+    if (I !== null && r.cAuto !== null) out.querySelector('.p1').appendChild(plotP1(I, palt, r.cAuto));
     out.querySelector('.p2').appendChild(plotP2(r.chart, r.corr, oat, r.mitt, [t1, t2]));
   });
 }
 $('clear').addEventListener('click', () => {
   ['palt','oat'].forEach(id => $(id).value = '');
-  attempts.forEach(a => a.node.querySelectorAll('input').forEach(i => i.value=''));
+  attempts.forEach(a => a.node.querySelectorAll('input').forEach(i => { i.value=''; i.dataset.man=''; }));
   recalc();
 });
 ['date','tail','ias','palt','oat'].forEach(id => $(id).addEventListener('input', recalc));
